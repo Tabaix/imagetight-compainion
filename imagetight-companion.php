@@ -35,7 +35,6 @@ class ITC_Pro_Companion {
 
         if(isset($_POST['api_key'])) {
             update_option('itc_api_key', sanitize_text_field(wp_unslash($_POST['api_key'])));
-            update_option('itc_api_url', isset($_POST['api_url']) ? esc_url_raw(wp_unslash($_POST['api_url'])) : 'https://imagetight-api.vercel.app');
             update_option('itc_compression_quality', isset($_POST['quality']) ? intval(wp_unslash($_POST['quality'])) : 75);
             update_option('itc_output_format', isset($_POST['format']) ? sanitize_text_field(wp_unslash($_POST['format'])) : 'webp');
             update_option('itc_scan_threshold', isset($_POST['threshold']) ? intval(wp_unslash($_POST['threshold'])) : 150);
@@ -51,7 +50,7 @@ class ITC_Pro_Companion {
         $api_key = get_option('itc_api_key');
         if(empty($api_key)) wp_send_json_error('No key set');
         
-        $api_url = get_option('itc_api_url', 'https://imagetight-api.vercel.app');
+        $api_url = 'https://imagetight.com';
         $quota_url = $api_url . '/api/quota?api_key=' . urlencode($api_key);
         
         $response = wp_remote_get($quota_url);
@@ -63,6 +62,7 @@ class ITC_Pro_Companion {
         
         wp_send_json_success($data);
     }
+
 
     public function add_admin_menu() {
         add_menu_page( 'ImageTight', 'ImageTight Pro', 'upload_files', 'imagetight', array( $this, 'admin_page_html' ), 'dashicons-performance', 10 );
@@ -233,12 +233,6 @@ class ITC_Pro_Companion {
                         </div>
                         
                         <div>
-                            <label style="font-weight: 800; font-size: 13px; color: #0f172a; display: block; margin-bottom: 5px;">API Endpoint URL</label>
-                            <input type="url" id="itc-api-url" value="<?php echo esc_attr(get_option('itc_api_url', 'https://imagetight-api.vercel.app')); ?>" placeholder="https://your-api.vercel.app" style="width:100%; padding: 12px; font-size:14px; border-radius: 6px; border: 1px solid #cbd5e1;" />
-                            <p style="font-size:11px; color:#64748b; margin-top:5px;">The ImageTight API server endpoint. Change if using a custom domain.</p>
-                        </div>
-                        
-                        <div>
                             <label style="font-weight: 800; font-size: 13px; color: #0f172a; display: block; margin-bottom: 5px;">WebP Quality (1-100)</label>
                             <input type="number" id="itc-quality" value="<?php echo esc_attr(get_option('itc_compression_quality', 75)); ?>" style="width:100%; padding: 12px; font-size:14px; border-radius: 6px; border: 1px solid #cbd5e1;" />
                             <p style="font-size:11px; color:#64748b; margin-top:5px;">75 is highly recommended for lossless perception.</p>
@@ -378,14 +372,7 @@ class ITC_Pro_Companion {
             update_attached_file( $attachment_id, $original_filepath );
             $wp_filetype = wp_check_filetype( $original_filename, null );
             wp_update_post( array( 'ID' => $attachment_id, 'post_mime_type' => $wp_filetype['type'] ) );
-
-            require_once( ABSPATH . 'wp-admin/includes/image.php' );
-            $new_metadata = wp_generate_attachment_metadata( $attachment_id, $original_filepath );
-            wp_update_attachment_metadata( $attachment_id, $new_metadata );
-
-            self::replace_urls_in_db($attachment_id, $original_filename, $current_file);
-
-            delete_post_meta($attachment_id, '_itc_is_optimized');
+                $this->update_attachment_guid($attachment_id, $original_filepath, $current_file);
             delete_post_meta($attachment_id, '_itc_bytes_saved');
 
             wp_send_json_success( array( 'message' => 'Original restored.' ) );
@@ -400,8 +387,7 @@ class ITC_Pro_Companion {
             return new WP_Error('no_api_key', 'Missing API key.');
         }
 
-        $api_url = get_option('itc_api_url', 'https://imagetight.com');
-        $compress_url = rtrim($api_url, '/') . '/api/compress';
+        $compress_url = 'https://imagetight.com/api/compress';
 
         $boundary = wp_generate_password(24, false);
         $file_content = file_get_contents($file_path);
@@ -483,6 +469,8 @@ class ITC_Pro_Companion {
                 $new_metadata = wp_generate_attachment_metadata( $attachment_id, $new_filepath );
                 wp_update_attachment_metadata( $attachment_id, $new_metadata );
                 self::replace_urls_in_db($attachment_id, basename($new_filepath), $old_file);
+                $this->update_attachment_guid($attachment_id, $new_filepath, $old_file);
+                $this->update_attachment_guid($attachment_id, $new_filepath, $old_file);
                 return $new_metadata; 
             }
         }
@@ -539,10 +527,24 @@ class ITC_Pro_Companion {
             require_once( ABSPATH . 'wp-admin/includes/image.php' );
             wp_update_attachment_metadata( $attachment_id, wp_generate_attachment_metadata( $attachment_id, $new_filepath ) );
             self::replace_urls_in_db($attachment_id, basename($new_filepath), $old_file);
+            $this->update_attachment_guid($attachment_id, $new_filepath, $old_file);
 
             wp_send_json_success( array( 'message' => 'Compressed via Vercel Edge!', 'new_size' => size_format( filesize($new_filepath), 2 ) ) );
         } else {
             wp_send_json_error( "API Error: " . wp_remote_retrieve_response_message($response) );
+        }
+    }
+
+    private function update_attachment_guid($attachment_id, $new_filepath, $old_filepath) {
+        $guid = get_post_field('guid', $attachment_id);
+        if (!$guid) {
+            return;
+        }
+        $old_filename = basename($old_filepath);
+        $new_filename = basename($new_filepath);
+        if (strpos($guid, $old_filename) !== false) {
+            $new_guid = str_replace($old_filename, $new_filename, $guid);
+            wp_update_post(array('ID' => $attachment_id, 'guid' => $new_guid));
         }
     }
 }
